@@ -1,0 +1,255 @@
+{% extends "prescription/base.html" %}
+{% load static %}
+
+{% block title %}Audio Prescription Recorder{% endblock %}
+
+{% block extra_head %}
+<style>
+  body{background:#f7f8fa;}
+  .rec-circle{width:120px;height:120px;border-radius:50%;display:flex;
+    align-items:center;justify-content:center;font-size:22px;cursor:pointer;
+    transition:0.3s;background:#dc3545;color:white;}
+  .rec-circle:hover{transform:scale(1.05);}
+  #stopBtn{background:#6c757d;}
+  #stopBtn:hover{background:#5a6268;}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container">
+  <div class="text-center mb-4">
+    <h2 class="fw-bold">Voice to Prescription</h2>
+    <p class="text-muted">Record patient details and generate a prescription automatically.</p>
+  </div>
+
+  <div class="card shadow p-4 border-0 mx-auto" style="max-width:600px; border-radius:12px;">
+    <div class="text-center">
+      <div class="my-4">
+        <button id="recordBtn" class="btn btn-danger btn-lg px-4 py-3" style="font-size:20px;">
+          🎙 Start Recording
+        </button>
+
+        <button id="stopBtn" class="btn btn-secondary btn-lg px-4 py-3 d-none" style="font-size:20px;">
+          ⛔ Stop
+        </button>
+      </div>
+
+      <p id="statusMsg" class="fw-semibold text-primary"></p>
+
+      <!-- Timer UI -->
+      <div id="timerWrap" class="mt-3" style="display:none;">
+        <div class="d-flex justify-content-center mb-2">
+          <div id="countdown" class="fw-semibold" style="color:#6b7280;">60s</div>
+        </div>
+        <div class="progress" style="height:8px;">
+          <div id="timerProgress" class="progress-bar" role="progressbar" style="width:0%;" aria-valuenow="0"
+               aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+      </div>
+
+    </div>
+
+    <div id="recordMessage" style="display:none; color:#6b7280; margin-top:12px;"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  (async function(){
+    const recordBtn = document.getElementById("recordBtn");
+    const recordMessage = document.getElementById("recordMessage");
+
+    // 🔥 Fetch logged-in doctor's data
+    try {
+      const res = await fetch("/api/profile-info/");
+      const data = await res.json();
+      const isComplete = data.first_name && data.last_name && data.registration_number && data.signature;
+
+      if(!isComplete){
+        recordBtn.disabled = true;
+        recordMessage.style.display = "block";
+        recordMessage.innerText = "Complete your profile to start recording.";
+      } else {
+        recordBtn.disabled = false;
+        recordMessage.style.display = "none";
+      }
+    } catch(err) {
+      // If profile endpoint fails, allow recording but show soft warning
+      console.warn("Profile info fetch failed:", err);
+      recordBtn.disabled = false;
+      recordMessage.style.display = "block";
+      recordMessage.innerText = "Warning: could not verify profile completeness.";
+    }
+  })();
+
+  document.addEventListener("DOMContentLoaded", function(){
+    const recordBtn = document.getElementById("recordBtn");
+    const stopBtn   = document.getElementById("stopBtn");
+    const statusMsg = document.getElementById("statusMsg");
+    const timerWrap = document.getElementById("timerWrap");
+    const countdownEl = document.getElementById("countdown");
+    const timerProgress = document.getElementById("timerProgress");
+    const recordMessage = document.getElementById("recordMessage");
+
+    // Limits
+    const MAX_RECORDING_TIME_MS = 60 * 1000; // 60 seconds
+    const MAX_AUDIO_BYTES = 5 * 1024 * 1024; // 5 MB
+
+    let recorder, stream, chunks = [];
+    let autoStopTimeout = null;
+    let countdownInterval = null;
+    let recordingStart = null;
+
+    // Helper to reset UI to idle state
+    function resetUIAfterStop(allowRecordBtn=true) {
+      timerWrap.style.display = "none";
+      countdownEl.innerText = "60s";
+      timerProgress.style.width = "0%";
+      if(allowRecordBtn) {
+        recordBtn.classList.remove("d-none");
+        stopBtn.classList.add("d-none");
+      }
+    }
+
+    async function startRecording(){
+      try{
+        stream = await navigator.mediaDevices.getUserMedia({audio:true});
+        recorder = new MediaRecorder(stream);
+        chunks = [];
+
+        recorder.start();
+        recordingStart = Date.now();
+        statusMsg.innerText = "Recording...";
+
+        // Show timer UI
+        timerWrap.style.display = "block";
+        updateTimerUI(0);
+
+        // Auto-stop after MAX_RECORDING_TIME_MS
+        autoStopTimeout = setTimeout(() => {
+          if (recorder && recorder.state === "recording") {
+            stopRecording(true); // auto stopped
+          }
+        }, MAX_RECORDING_TIME_MS);
+
+        // Start countdown interval (per second)
+        let remaining = Math.ceil(MAX_RECORDING_TIME_MS / 1000);
+        countdownEl.innerText = remaining + "s";
+        countdownInterval = setInterval(() => {
+          remaining--;
+          if (remaining <= 0) {
+            countdownEl.innerText = "0s";
+            clearInterval(countdownInterval);
+          } else {
+            countdownEl.innerText = remaining + "s";
+          }
+          const elapsed = Date.now() - recordingStart;
+          updateTimerUI(elapsed);
+        }, 1000);
+
+        recorder.ondataavailable = e => chunks.push(e.data);
+        recorder.onstop = uploadAudio;
+
+        recordBtn.classList.add("d-none");
+        stopBtn.classList.remove("d-none");
+
+      } catch(err){
+        alert("Microphone blocked or unavailable. Allow access and retry.");
+        console.error(err);
+      }
+    }
+
+    function stopRecording(auto=false){
+      try {
+        if (auto) {
+          statusMsg.innerText = "Recording auto-stopped (60s limit)";
+        } else {
+          statusMsg.innerText = "Processing audio...";
+        }
+
+        // clear timers
+        if (autoStopTimeout) { clearTimeout(autoStopTimeout); autoStopTimeout = null; }
+        if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
+
+        if (recorder && recorder.state === "recording") {
+          recorder.stop();
+        }
+        if (stream) {
+          stream.getTracks().forEach(t => t.stop());
+        }
+
+        // hide stop button immediately to prevent duplicate clicks
+        stopBtn.classList.add("d-none");
+      } catch(e){
+        console.error("Error while stopping:", e);
+      }
+    }
+
+    function updateTimerUI(elapsedMs) {
+      const pct = Math.min(100, (elapsedMs / MAX_RECORDING_TIME_MS) * 100);
+      timerProgress.style.width = pct + "%";
+      timerProgress.setAttribute("aria-valuenow", pct.toFixed(0));
+    }
+
+    async function uploadAudio(){
+      // build blob
+      let blob = new Blob(chunks, {type:"audio/webm"});
+      // size check
+      if (blob.size > MAX_AUDIO_BYTES) {
+        // reject and notify user
+        recordMessage.style.display = "block";
+        recordMessage.style.color = "crimson";
+        recordMessage.innerText = `Audio too large (${(blob.size/1024/1024).toFixed(2)} MB). Maximum allowed is ${(MAX_AUDIO_BYTES/1024/1024)} MB. Please record again with shorter duration.`;
+        // reset UI and allow re-record
+        resetUIAfterStop(true);
+        statusMsg.innerText = "";
+        return;
+      }
+
+      // proceed to upload
+      let fd = new FormData();
+      fd.append("audio", blob, "recording.webm");
+
+      try {
+        const resp = await fetch("/api/upload-audio/", {
+          method: "POST",
+          body: fd,
+          headers: {'X-CSRFToken': getCookie('csrftoken')},
+          credentials: "same-origin"
+        });
+        if (!resp.ok) {
+          const text = await resp.text();
+          throw new Error(text || `Upload failed with status ${resp.status}`);
+        }
+        const data = await resp.json();
+        // save and redirect
+        localStorage.setItem("prescriptionDraft", JSON.stringify(data));
+        window.location = "/edit-prescription/";
+      } catch(err) {
+        console.error("Upload error:", err);
+        recordMessage.style.display = "block";
+        recordMessage.style.color = "crimson";
+        recordMessage.innerText = "Upload failed. Try again.";
+        resetUIAfterStop(true);
+        statusMsg.innerText = "";
+      }
+    }
+
+    // wire UI buttons
+    recordBtn.addEventListener("click", function(){
+      // clear any old messages
+      recordMessage.style.display = "none";
+      recordMessage.innerText = "";
+      startRecording();
+    });
+
+    stopBtn.addEventListener("click", function(){
+      stopRecording(false);
+    });
+
+    // ensure UI is clean on load
+    resetUIAfterStop(true);
+  });
+</script>
+{% endblock %}

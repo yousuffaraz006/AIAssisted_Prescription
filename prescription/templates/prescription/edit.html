@@ -1,0 +1,198 @@
+{% extends "prescription/base.html" %}
+{% load static %}
+
+{% block title %}Edit Prescription{% endblock %}
+
+{% block extra_head %}
+<style>
+    body{background:#f5f6f8;}
+    .sec-title{padding:8px 12px;background:#e9ecef;border-left:4px solid #0d6efd;margin-top:20px;}
+    input, textarea{margin-bottom:8px;}
+    .pdf-area{background:white;padding:25px;border-radius:6px;}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container">
+
+    <h2 id="page-title" class="fw-bold text-center mb-4">Review & Edit Prescription</h2>
+
+    <div id="download-btn" class="text-center">
+        <button class="btn btn-success px-5 py-2 my-4" onclick="generatePDF()">Download Prescription PDF</button>
+    </div>
+
+    <div id="another-prescription-btn" class="text-center d-none">
+        <a class="btn btn-success px-5 py-2" href="/">Prescribe Another</a>
+    </div>
+
+    <!-- Dynamic interactive form will render here -->
+    <div id="formContainer" class="card p-4 shadow-sm mb-4" style="border-radius:10px;"></div>
+
+    <!-- Hidden PDF container (required for PDF generation) -->
+    <div id="pdfPreview" class="d-none mt-4"></div>
+
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    ////////////////////////////////////////////////////////
+    // server-provided doctor JSON (string) -> JS object
+    // (this is injected by the Django view as doctor_profile_json)
+    ////////////////////////////////////////////////////////
+    const SERVER_DOCTOR = {{ doctor_profile_json|safe }};
+
+    ////////////////////////////////////////////////////////
+    // PDF template function (unchanged)
+    ////////////////////////////////////////////////////////
+    function generatePDFContent(data){
+        return `
+        <div style="font-family:Arial, sans-serif; padding:30px; width:700px;">
+          <!-- Header -->
+          <div style="display:flex; justify-content:space-between; margin-bottom:20px;">
+            <div>
+              <h2 style="margin:0; color:#333;">${data.doctor.clinic_name || "Clinic Name"}</h2>
+              <small style="color:grey;">${data.doctor.clinic_address || ""}</small><br>
+              <small style="color:grey;">Reg No: ${data.doctor.registration_number || ""}</small>
+            </div>
+          </div>
+          <hr style="opacity:.3">
+          <!-- Patient Details -->
+          <h4 style="margin-bottom:8px;">Patient Details</h4>
+          <p style="margin:0;">Name: <b>${data.patient.name || ""}</b></p>
+          <p style="margin:0;">Age / Gender: <b>${data.patient.age || ""} / ${data.patient.gender || ""}</b></p>
+          <hr style="opacity:.3">
+          <p><b>Symptoms:</b> ${data.symptoms || ""}</p>
+          <p><b>Diagnosis:</b> ${data.diagnosis || ""}</p>
+          <hr style="opacity:.3">
+          <!-- Medicines -->
+          <h4>Medications</h4>
+          <table style="width:100%; border-collapse:collapse; margin-bottom:15px; font-size:14px;">
+            <tr style="background:#f7f7f7;">
+              <th style="border:1px solid #ccc; padding:6px;">Name</th>
+              <th style="border:1px solid #ccc; padding:6px;">Dosage</th>
+              <th style="border:1px solid #ccc; padding:6px;">Frequency</th>
+              <th style="border:1px solid #ccc; padding:6px;">Duration</th>
+              <th style="border:1px solid #ccc; padding:6px;">Instructions</th>
+            </tr>
+            ${data.medications.map(m=>`
+              <tr>
+                <td style="border:1px solid #ccc; padding:6px;">${m.name}</td>
+                <td style="border:1px solid #ccc; padding:6px;">${m.dosage || ""}</td>
+                <td style="border:1px solid #ccc; padding:6px;">${m.frequency || ""}</td>
+                <td style="border:1px solid #ccc; padding:6px;">${m.duration || ""}</td>
+                <td style="border:1px solid #ccc; padding:6px;">${m.instructions || ""}</td>
+              </tr>`).join("")}
+          </table>
+          <p><b>Advice:</b> ${data.advice || ""}</p>
+          <p><b>Follow Up:</b> ${data.follow_up || ""}</p>
+          <br><br>
+          <!-- Signature -->
+          <div style="text-align:right;">
+            ${data.doctor.signature 
+                ? `<img src="${data.doctor.signature}" style="height:60px;"><br>`
+                : `<small style="color:grey;">(No Signature Uploaded)</small><br>`}
+            <b>${data.doctor.name || ""}</b>
+          </div>
+        </div>`;
+    }
+
+    ////////////////////////////////////////////////////////
+    // Page script: merge server doctor into data but DO NOT render doctor inputs
+    ////////////////////////////////////////////////////////
+    document.addEventListener("DOMContentLoaded", function(){
+        let data = JSON.parse(localStorage.getItem("prescriptionDraft"));
+
+        // If transcript missing, create an empty structure and use server doctor
+        if(!data){
+            data = {
+                patient: { name: null, age: null, gender: null },
+                symptoms: null,
+                diagnosis: null,
+                medications: [],
+                advice: null,
+                follow_up: null,
+                doctor: SERVER_DOCTOR
+            };
+        } else {
+            // Ensure top-level doctor object exists and merge server doctor fields
+            if(!data.doctor || typeof data.doctor !== "object") data.doctor = {};
+            for (const k of ["name","registration_number","clinic_name","clinic_address","signature"]) {
+                if(!data.doctor[k] && SERVER_DOCTOR[k]) data.doctor[k] = SERVER_DOCTOR[k];
+            }
+        }
+
+        // Render the editable form EXCLUDING the top-level 'doctor' section
+        function render(obj, parent=""){
+            let html = "";
+            for(let key in obj){
+
+                // SKIP rendering the top-level doctor object in the form UI
+                if(parent === "" && key === "doctor"){
+                    // do not render any visible fields for doctor here
+                    // doctor info remains in 'data' for PDF and saving
+                    continue;
+                }
+
+                // Object Section (patient or nested objects)
+                if(typeof obj[key] === "object" && obj[key] !== null && !Array.isArray(obj[key])){
+                    html += `<h5 class="mt-4 fw-bold text-primary">${key.toUpperCase()}</h5>`;
+                    html += render(obj[key], parent + key + ".");
+                }
+
+                // Array Section (medications)
+                else if(Array.isArray(obj[key])){
+                    html += `<h5 class="mt-4 fw-bold text-primary">${key.toUpperCase()}</h5>`;
+                    obj[key].forEach((item,i)=>{
+                        html += `<div class="border p-3 rounded mb-3">${render(item, `${parent}${key}[${i}].`)}</div>`;
+                    });
+                }
+
+                // Simple input fields
+                else{
+                    html += `
+                    <div class="mb-3">
+                        <label class="form-label">${key.replace("_"," ").toUpperCase()}</label>
+                        <input class="form-control" value="${obj[key] ?? ""}"
+                            oninput="updateValue('${parent}${key}', this.value)">
+                    </div>`;
+                }
+            }
+            return html;
+        }
+
+        document.getElementById("formContainer").innerHTML = render(data);
+
+        // expose update function so inputs update the data object
+        window.updateValue = function(path, value){
+            let ref = data; let keys = path.replace(/\]/g,"").split(/\.|\[/);
+            keys.reduce((acc,curr,i)=>{
+                if(i===keys.length-1) acc[curr] = value;
+                return acc[curr];
+            }, ref);
+        }
+
+        // generate PDF (doctor data still present and will be used)
+        window.generatePDF = function(){
+            const editdiv = document.getElementById("formContainer");
+            const downloadButton = document.getElementById("download-btn");
+            const anotherPrescription = document.getElementById("another-prescription-btn");
+            const pageHeader = document.getElementById("page-title")
+            pageHeader.innerText = "Prescription PDF Downloaded!"
+            anotherPrescription.classList.remove("d-none");
+            downloadButton.classList.add("d-none");
+            editdiv.classList.add("d-none");
+            const el = document.getElementById("pdfPreview");
+            el.innerHTML = generatePDFContent(data);
+            el.classList.remove("d-none");
+
+            html2pdf().from(el).set({
+                margin:5,
+                filename:"Prescription.pdf",
+                html2canvas:{scale:2},
+                jsPDF:{unit:"mm", format:"a4", orientation:"portrait"}
+            }).save();
+        }
+    });
+</script>
+{% endblock %}
