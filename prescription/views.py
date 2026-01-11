@@ -42,15 +42,28 @@ def signup_view(request):
 
 def login_view(request):
     if request.method == "POST":
-        username = request.POST.get('username')
-        password = request.POST.get('password')
-        user = authenticate(request, username=username, password=password)
+        email = request.POST.get("email")  # email input
+        password = request.POST.get("password")
+
+        try:
+            user_obj = User.objects.get(email=email)
+            user = authenticate(
+                request,
+                username=user_obj.username,
+                password=password
+            )
+        except User.DoesNotExist:
+            user = None
+
         if user:
             login(request, user)
-            next_url = request.GET.get('next') or reverse('record_page')
+            next_url = request.GET.get("next") or reverse("record_page")
             return redirect(next_url)
-        else:
-            return render(request, "prescription/login.html", {"error": "Invalid credentials"})
+
+        return render(request, "prescription/login.html", {
+            "error": "Invalid email or password"
+        })
+
     return render(request, "prescription/login.html")
 
 def logout_view(request):
@@ -136,4 +149,3 @@ class AudioUploadView(APIView):
         Prescription.objects.create(json_data=json_data)
 
         return Response(json_data, status=200)
-
